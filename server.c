@@ -49,10 +49,15 @@ static SSL_CTX *make_ssl_ctx(const Config *cfg)
         return NULL;
     }
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-    /* every connection is one request then close: resumption state is pure overhead */
-    SSL_CTX_set_options(ctx, SSL_OP_NO_TICKET);
+    /*
+     * Stateless tickets, sent by the worker after a full handshake only (SSL_new_session_ticket):
+     * the client's later connections resume with it and skip the certificate (no signature here,
+     * no chain check there). The ticket keys are created with the context, before fork, so any
+     * worker can open a ticket another worker issued.
+     */
     SSL_CTX_set_num_tickets(ctx, 0);
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
+    SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT); /* no dummy ChangeCipherSpec records */
     SSL_CTX_set_read_ahead(ctx, 1); /* one read() per burst instead of header + body per record */
     /* plain X25519: skips the ML-KEM half of OpenSSL 3.5's default hybrid key exchange */
     SSL_CTX_set1_groups_list(ctx, "X25519:P-256");
@@ -79,8 +84,14 @@ static int make_listener(int port)
         perror("socket");
         return -1;
     }
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tick, sizeof tick); /* blocking accept with a timeout */
+    if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0)
+        perror("setsockopt SO_REUSEADDR"); /* only a restart right after a stop may then fail to bind */
+    /* blocking accept with a timeout; without it Ctrl+C would wait for the next connection */
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tick, sizeof tick) < 0) {
+        perror("setsockopt SO_RCVTIMEO");
+        close(fd);
+        return -1;
+    }
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
@@ -124,8 +135,10 @@ static pid_t spawn_logger(Server *s)
         close(s->listen_fd);
         close(s->chan[0]);
         close(s->chan[1]);
-        signal(SIGINT, SIG_IGN); /* drain the queue even if the terminal's Ctrl+C reaches us */
-        sigprocmask(SIG_UNBLOCK, &s->sigs, NULL);
+        if (signal(SIGINT, SIG_IGN) == SIG_ERR) /* drain the queue even if the terminal's Ctrl+C reaches us */
+            perror("signal");
+        if (sigprocmask(SIG_UNBLOCK, &s->sigs, NULL) < 0)
+            perror("sigprocmask");
         _exit(logger_run(s->log_qid, s->logpath) < 0);
     }
     return pid;
@@ -286,15 +299,17 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    signal(SIGPIPE, SIG_IGN);
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
+        perror("signal");
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = noop; /* replaces an inherited SIG_IGN so the signals are still delivered */
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
+    if (sigaction(SIGINT, &sa, NULL) < 0 || sigaction(SIGTERM, &sa, NULL) < 0)
+        perror("sigaction");
     sigemptyset(&s.sigs);
     sigaddset(&s.sigs, SIGINT);
     sigaddset(&s.sigs, SIGTERM);
-    sigprocmask(SIG_BLOCK, &s.sigs, NULL);
+    if (sigprocmask(SIG_BLOCK, &s.sigs, NULL) < 0)
+        perror("sigprocmask");
 
     s.logger = spawn_logger(&s);
     for (int i = 0; i < s.cfg.processes; i++)

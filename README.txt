@@ -20,6 +20,18 @@ Run
 
 The server alone: `./server [config.txt]` (needs certs at CERT/KEY).
 
+Client
+------
+    ./client.sh puzzles/            (in a second terminal, while ./run.sh is running)
+
+Builds ./client (C, OpenSSL, threads) and sends every file in puzzles/ (one puzzle per file,
+hidden files skipped) to the server, 40 connections at a time. Every answer is checked against
+the Sudoku rules and the clues, and the solution is written under the same file name to
+solutions/. Prints `N/N solved in T s`; exits 0 only if every puzzle was solved.
+Options: -h host (localhost), -p port (4433), -c connections (40, keep <= PROCESSES),
+-k cafile (certs/cert.pem), -o outdir (solutions). A request closed unanswered because every
+worker was busy is retried (up to 10 times).
+
 Use
 ---
     POST /solve HTTP/1.1
@@ -34,9 +46,10 @@ character of SYMBOLS means the value i (123456789ABCDEFG... for 16x16). The path
 
 Reply        When
 200 OK       solved; body = the filled grid, same format
-400          body is not a well-formed puzzle / request is malformed
+400          body is not a well-formed puzzle / request is malformed / HTTP/1.1 POST without Host
 411          POST without Content-Length
 413          body larger than MAX_SIZE allows
+417          Expect header with anything but 100-continue (that one gets an interim 100 Continue)
 422          puzzle breaks a rule or has no solution
 501          any method other than POST (body "Method not implemented!")
 503          solver hit SOLVE_TIMEOUT
@@ -50,12 +63,15 @@ keep at most PROCESSES (40) connections open at a time.
 Try it by hand (inside the same machine):
     printf 'POST /solve HTTP/1.1\r\nHost: x\r\nContent-Length: 90\r\n\r\n530070000\n600195000\n098000060\n800060003\n400803001\n700020006\n060000280\n000419005\n000080079\n' \
       | openssl s_client -quiet -connect localhost:4433
+Lines may also end in a bare LF, so a request typed into `openssl s_client` works too.
 
 config.txt
 ----------
 PROCESSES (pool size), PORT (default 4433), HOME (folder for the log, created if missing),
 LOGS (log file name inside HOME), CERT / KEY, MAX_SIZE, SYMBOLS, SOLVE_TIMEOUT (CPU seconds
 per puzzle), IO_TIMEOUT (seconds a client has, in total, for the TLS handshake and its request). Lines starting with # are comments.
+The assignment's sample layout also works: a bare value line under "# Max Game Size" or
+"# Game Symbols" sets MAX_SIZE or SYMBOLS. Fewer SYMBOLS than MAX_SIZE lowers MAX_SIZE, with a warning.
 
 Log
 ---
@@ -67,10 +83,8 @@ Tests
     python3 tests/loadtest.py --count 10000 --box 4 --port 4433
                                sends random 16x16 puzzles (10% twice) to a running server and
                                checks every answer; use --cafile certs/cert.pem --host localhost
-    make tests/loadgen
-    python3 tests/loadtest.py --count 10000 --repeat 0 --dump puzzles.txt
-    ./tests/loadgen -c 40 puzzles.txt
-                               C client for throughput: same checks, no Python overhead
+    python3 tests/loadtest.py --count 10000 --repeat 0 --dump puzzles
+    ./client.sh puzzles        throughput with the C client: same checks, no Python overhead
 
 Files
 -----
@@ -81,4 +95,5 @@ sudoku.c    parser, formatter, solver (bitmask propagation + randomized restarts
 cache.c     solution cache in shared memory (repeated puzzles are answered without solving)
 logger.c    message-queue producer/consumer
 config.c    config.txt parser
+client.c    client.sh's solver client: a directory of puzzles in, verified solutions out
 ARCHITECTURE.pdf  design, decisions, difficulties

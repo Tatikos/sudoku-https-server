@@ -7,12 +7,10 @@
 
 #define MAX_DIGITS 12
 
-static const char *find_crlf(const char *p, const char *end)
+/* End of the line whose '\n' is at nl: a bare LF ends a line too, a CR before it is dropped (RFC 2616 19.3). */
+static const char *line_end(const char *line, const char *nl)
 {
-    for (; p + 1 < end; p++)
-        if (p[0] == '\r' && p[1] == '\n')
-            return p;
-    return NULL;
+    return nl > line && nl[-1] == '\r' ? nl - 1 : nl;
 }
 
 static int name_is(const char *s, size_t len, const char *name)
@@ -56,7 +54,18 @@ static int parse_request_line(const char *line, const char *eol, HttpRequest *re
     req->method[mlen] = '\0';
     memcpy(req->path, sp1 + 1, plen);
     req->path[plen] = '\0';
+    req->http11 = !(eol - ver == 8 && memcmp(ver, "HTTP/1.0", 8) == 0);
     return 0;
+}
+
+/* RFC 2616 14.20: "100-continue" is the only expectation this server can meet. */
+static int expect_value(const char *v, const char *eol)
+{
+    while (v < eol && (*v == ' ' || *v == '\t'))
+        v++;
+    while (eol > v && (eol[-1] == ' ' || eol[-1] == '\t'))
+        eol--;
+    return name_is(v, (size_t)(eol - v), "100-continue") ? 1 : -1;
 }
 
 static int parse_content_length(const char *v, const char *eol, long *out)
@@ -82,28 +91,32 @@ static int parse_content_length(const char *v, const char *eol, long *out)
 
 int http_parse_head(const char *buf, size_t len, HttpRequest *req)
 {
-    const char *end = buf + len, *blank = NULL, *eol, *line;
+    const char *end = buf + len, *blank = NULL, *nl, *line;
 
-    for (const char *p = buf; p + 3 < end; p++) {
-        if (p[0] == '\r' && p[1] == '\n' && p[2] == '\r' && p[3] == '\n') {
-            blank = p;
+    /* the head ends at the first empty line: "\r\n" or a bare "\n" right after a '\n' */
+    for (const char *p = buf; p + 1 < end; p++) {
+        if (p[0] == '\n' && (p[1] == '\n' || (p[1] == '\r' && p + 2 < end && p[2] == '\n'))) {
+            blank = p + 1;
             break;
         }
     }
     if (!blank)
         return 0;
-    req->head_len = (size_t)(blank - buf) + 4;
+    req->head_len = (size_t)(blank - buf) + (blank[0] == '\r' ? 2 : 1);
     req->content_length = -1;
+    req->has_host = 0;
+    req->expect = 0;
 
-    eol = find_crlf(buf, blank + 2);
-    if (parse_request_line(buf, eol, req) < 0)
+    nl = memchr(buf, '\n', (size_t)(blank - buf));
+    if (parse_request_line(buf, line_end(buf, nl), req) < 0)
         return -1;
 
-    for (line = eol + 2; line < blank + 2; line = eol + 2) {
-        const char *colon;
+    for (line = nl + 1; line < blank; line = nl + 1) {
+        const char *colon, *eol;
         long cl;
 
-        eol = find_crlf(line, blank + 2);
+        nl = memchr(line, '\n', (size_t)(blank - line));
+        eol = line_end(line, nl);
         colon = memchr(line, ':', (size_t)(eol - line));
         if (!colon)
             return -1;
@@ -113,6 +126,10 @@ int http_parse_head(const char *buf, size_t len, HttpRequest *req)
             if (req->content_length >= 0 && req->content_length != cl)
                 return -1;
             req->content_length = cl;
+        } else if (name_is(line, (size_t)(colon - line), "Host")) {
+            req->has_host = 1;
+        } else if (name_is(line, (size_t)(colon - line), "Expect") && req->expect >= 0) {
+            req->expect = expect_value(colon + 1, eol);
         }
     }
     return 1;
@@ -125,6 +142,7 @@ const char *http_reason(int status)
     case 400: return "Bad Request";
     case 411: return "Length Required";
     case 413: return "Payload Too Large";
+    case 417: return "Expectation Failed";
     case 422: return "Unprocessable Entity";
     case 501: return "Not Implemented";
     case 503: return "Service Unavailable";

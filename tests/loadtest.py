@@ -4,6 +4,7 @@
     python3 tests/loadtest.py --host localhost --port 4433 --count 10000 --box 4
 """
 import argparse
+import os
 import random
 import socket
 import ssl
@@ -87,7 +88,7 @@ def main():
     ap.add_argument("--repeat", type=float, default=0.1, help="fraction of puzzles sent twice")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--cafile", default="certs/cert.pem", help="the server's self-signed certificate")
-    ap.add_argument("--dump", help="write the puzzles to this file for tests/loadgen and exit")
+    ap.add_argument("--dump", help="write the puzzles, one file each, into this directory for ./client.sh and exit")
     args = ap.parse_args()
 
     rng = random.Random(args.seed)
@@ -96,8 +97,10 @@ def main():
     rng.shuffle(puzzles)
 
     if args.dump:
-        with open(args.dump, "w") as f:
-            f.write("\n".join(to_text(p) for p in puzzles))
+        os.makedirs(args.dump, exist_ok=True)
+        for i, p in enumerate(puzzles):
+            with open(os.path.join(args.dump, f"{i:05d}.txt"), "w") as f:
+                f.write(to_text(p))
         return
 
     ctx = ssl.create_default_context(cafile=args.cafile)

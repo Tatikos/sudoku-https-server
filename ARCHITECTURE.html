@@ -52,12 +52,19 @@ instead of 0.85 ms. run.sh creates it (CN and subjectAltName from the host name,
 <li>Key exchange limited to X25519 / P-256. OpenSSL 3.5 otherwise negotiates the post-quantum hybrid X25519MLKEM768,
 which adds ML-KEM work on both ends for no benefit here.</li>
 <li>TLS_AES_128_GCM_SHA256 preferred: SHA-256 key derivation is cheaper than AES-256/SHA-384, for the client too.</li>
-<li>No session tickets and no session cache: each connection carries one request and then closes, so resumption
-state would be computed and never used. Read-ahead lets one read() take a whole burst of records.</li>
+<li>Session resumption with stateless TLS 1.3 tickets: a worker sends one ticket after a full handshake only, and
+the client resumes every later connection with it, so the certificate is signed and verified once per client thread
+instead of once per puzzle. The ticket keys are made with the SSL_CTX before fork, so any worker opens a ticket another
+worker issued. Resumption keeps the X25519 exchange (forward secrecy). The client must mark the server's close_notify
+as a clean shutdown, or SSL_free voids the session.</li>
+<li>Read-ahead on both ends lets one read() take a whole burst of records; no middlebox-compatibility ChangeCipherSpec
+records. TCP_CORK sends the reply, close_notify and FIN in one segment, and the client's Finished with its request.</li>
 </ul>
 <p>With these settings an in-memory handshake costs the server 0.30 ms; SSL_new plus SSL_free costs 0.012 ms.</p>
-<p>http.c parses the request line and headers of RFC 2616 (case-insensitive header names, CRLF line ends, Content-Length
-only; conflicting duplicate Content-Length headers are rejected). The worker reads until the blank line, then reads
+<p>http.c parses the request line and headers of RFC 2616 (case-insensitive header names; CRLF line ends, and a bare LF
+as 19.3 recommends; conflicting duplicate Content-Length headers are rejected). It also notes Host and Expect: an
+HTTP/1.1 POST without Host gets 400 (14.23), Expect: 100-continue gets an interim "100 Continue" before the body is read
+(8.2.3), and any other expectation gets 417 (14.20). Chunked request bodies are not decoded (411). The worker reads until the blank line, then reads
 exactly Content-Length body bytes into a 16 KiB buffer. Replies are always HTTP/1.1 with Date, Content-Type,
 Content-Length and Connection: close, and the connection is closed afterwards. POST gets a solution (200); every other
 method gets 501 "Method not implemented!". 400, 411, 413, 422 and 503 cover malformed input, a missing length, an
@@ -128,13 +135,13 @@ again.</p>
 <tr><td>config.c/.h</td><td>config.txt parser with range checks (unit-tested)</td></tr>
 <tr><td>tests/test_main.c</td><td>make test: the four socket-free modules, independent of the server</td></tr>
 <tr><td>tests/loadtest.py</td><td>generates random puzzles, sends them over TLS, verifies every answer</td></tr>
-<tr><td>tests/loadgen.c</td><td>C throughput client (threads, OpenSSL), replays a puzzle file and verifies every answer</td></tr>
+<tr><td>client.c, client.sh</td><td>C client (threads, OpenSSL): solves every puzzle file in a directory, verifies every answer, writes the solutions</td></tr>
 </table>
 <p>System calls are checked and reported with perror; allocation failure in the solver yields a 503 instead of a crash.</p>
 
 <h2>9. Measurements and difficulties</h2>
 <p>Linux container limited to 4 CPUs (Ryzen 5 2600 host; gcc 16, OpenSSL 3.5), close to the grading machine's
-4 vCPUs. 10000 distinct random 16x16 puzzles sent by tests/loadgen with 40 connections, client running on the same
+4 vCPUs. 10000 distinct random 16x16 puzzles sent by the C client with 40 connections, client running on the same
 4 CPUs: every answer correct in 4.8 to 5.7 s (about 1900 requests/s). The server used 0.62 to 0.80 ms of CPU per
 request, so about 1.6 to 2 s of the machine's 4 CPUs; the client, which also verifies the certificate, used the rest.
 Where the server time goes: TLS handshake about 0.3 ms, kernel TCP work about 0.12 ms, solving 0.03 to 0.2 ms.
@@ -142,6 +149,11 @@ Before tuning (RSA certificate, dancing-links solver) the same run took 10 to 12
 request. The parent's accept-and-dispatch step did not change throughput. With one connection at a time a request takes
 1.7 ms, with no Nagle/delayed-ACK stalls. The assignment's 9x9 example returns exactly the solution it lists, and the
 501 reply has the listed status line, headers and body (plus a Date header).</p>
+<p>The course's sample set (10000 16x16 puzzles with their solutions, as4-supplementary.zip): every solution written by
+./client.sh is byte-identical to the given one. Ubuntu 26.04 container (gcc 15.2, OpenSSL 3.5.5) limited to 4 CPUs of a
+Ryzen 5 5600H, client on the same CPUs: 2.5 s without session resumption, 2.0 s with it (client CPU 5.9 s down to
+4.3 s, server 3.7 s down to 3.3 s). Measuring needs a quiet host: background disk work on the Windows host made the
+same runs take 5 to 7 s.</p>
 <p>The real difficulties were the solver's heavy tail (section 4), finding where per-request time went (the RSA
 signature, then the solver, then page faults from freed memory), and signal handling in the shell wrapper (section 7).
 The development machine runs Windows, so the full server was built and exercised in a Linux container.</p>

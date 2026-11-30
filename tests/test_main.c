@@ -198,6 +198,29 @@ static void test_http_parse(void)
     CHECK(http_parse_head(newline, strlen(newline), &r) == -1);
     CHECK(http_parse_head(control, strlen(control), &r) == -1);
     CHECK(http_parse_head(token, strlen(token), &r) == 1 && strcmp(r.method, "M-SEARCH") == 0);
+
+    /* bare LF line endings (RFC 2616 19.3), as typed into openssl s_client without -crlf */
+    const char *lf = "GET / HTTP/1.1\nHost: x\n\n", *lfpost = "POST /solve HTTP/1.1\nContent-Length: 4\n\n1234";
+    const char *mixed = "POST / HTTP/1.1\r\nContent-Length: 4\n\r\n1234";
+
+    CHECK(http_parse_head(lf, strlen(lf), &r) == 1 && strcmp(r.method, "GET") == 0 && r.head_len == strlen(lf));
+    CHECK(http_parse_head(lfpost, strlen(lfpost), &r) == 1 && r.content_length == 4 &&
+          r.head_len == strlen(lfpost) - 4);
+    CHECK(http_parse_head(mixed, strlen(mixed), &r) == 1 && r.content_length == 4 && r.head_len == strlen(mixed) - 4);
+    CHECK(http_parse_head("GET / HTTP/1.1\n", 15, &r) == 0);
+    CHECK(http_parse_head("\n\n", 2, &r) == -1);
+
+    /* Host (RFC 2616 14.23) and Expect (8.2.3, 14.20) */
+    const char *v10 = "POST / HTTP/1.0\r\nContent-Length: 4\r\n\r\n";
+    const char *cont = "POST / HTTP/1.1\r\nhost: x\r\nExpect:  100-Continue \r\nContent-Length: 4\r\n\r\n";
+    const char *odd = "POST / HTTP/1.1\r\nHost: x\r\nExpect: 100-continue\r\nExpect: fly\r\n\r\n";
+
+    CHECK(http_parse_head(ok, strlen(ok), &r) == 1 && r.http11 && r.has_host && r.expect == 0);
+    CHECK(http_parse_head(get, strlen(get), &r) == 1 && r.http11 && !r.has_host);
+    CHECK(http_parse_head(v10, strlen(v10), &r) == 1 && !r.http11 && !r.has_host);
+    CHECK(http_parse_head(cont, strlen(cont), &r) == 1 && r.has_host && r.expect == 1);
+    CHECK(http_parse_head(odd, strlen(odd), &r) == 1 && r.expect == -1);
+    CHECK(strcmp(http_reason(417), "Expectation Failed") == 0);
 }
 
 static void test_http_response(void)
@@ -275,10 +298,23 @@ static void test_config(void)
     CHECK(config_load(path, &c) == -1); /* duplicate symbol */
 
     f = fopen(path, "w");
-    fputs("no equals sign\n", f);
+    fputs("no equals sign\nPORT=8443\n", f);
     fclose(f);
     config_defaults(&c);
-    CHECK(config_load(path, &c) == -1);
+    CHECK(config_load(path, &c) == 0 && c.port == 8443); /* a stray line is skipped with a warning */
+
+    /* the sample from the assignment, verbatim: bare values under "# Max Game Size" and "# Game Symbols" */
+    f = fopen(path, "w");
+    fputs("# Server Configuration File\n\n# The Number of Processes in the pool\nPROCESSES=40 \n\n"
+          "# The Port number of the server\nPORT=1025 \n\n# The folder of the server\nHOME=./game\n\n"
+          "# The logfile\nLOGS=logs.txt\n\n# Max Game Size\n64\n\n# Game Symbols\n"
+          "123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz@#\n",
+          f);
+    fclose(f);
+    config_defaults(&c);
+    CHECK(config_load(path, &c) == 0);
+    CHECK(c.processes == 40 && c.port == 1025 && strlen(c.symbols) == 63);
+    CHECK(c.max_size == 63); /* 63 symbols cannot spell a 64x64 grid */
 
     remove(path);
     CHECK(config_load("does-not-exist.txt", &c) == -1);

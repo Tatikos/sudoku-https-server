@@ -1,6 +1,7 @@
 #include "cache.h"
 
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -9,7 +10,11 @@ Cache *cache_create(void)
     void *p = mmap(NULL, sizeof(Cache), PROT_READ | PROT_WRITE,
                    MAP_SHARED | MAP_ANONYMOUS, -1, 0);
 
-    return p == MAP_FAILED ? NULL : p;
+    if (p == MAP_FAILED) {
+        perror("mmap cache");
+        return NULL;
+    }
+    return p;
 }
 
 void cache_destroy(Cache *c)
