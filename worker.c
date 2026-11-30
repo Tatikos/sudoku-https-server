@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <openssl/err.h>
 #include <signal.h>
 #include <stdio.h>
@@ -18,6 +19,8 @@
 
 #define REQ_BUF 16384
 #define RESP_BUF 8192
+
+static const char CONTINUE[] = "HTTP/1.1 100 Continue\r\n\r\n";
 
 static volatile sig_atomic_t g_stop;
 static sem_t *slot;      /* shared idle-worker count */
@@ -47,8 +50,12 @@ static void reply(SSL *ssl, int status, const char *body, size_t len)
 {
     char out[RESP_BUF];
     size_t n = http_build_response(out, sizeof out, status, body, len, time(NULL));
+    int on = 1;
 
     release_slot();
+    /* hold the reply until close(): it leaves with close_notify and FIN in one segment */
+    if (setsockopt(SSL_get_fd(ssl), IPPROTO_TCP, TCP_CORK, &on, sizeof on) < 0)
+        perror("setsockopt TCP_CORK"); /* the reply still goes out, in more segments */
     if (n > 0)
         SSL_write(ssl, out, (int)n);
 }
@@ -129,6 +136,14 @@ static void handle_request(const WorkerCtx *w, SSL *ssl, const char *ip)
         reply_text(ssl, 501, "Method not implemented!\n");
         return;
     }
+    if (req.http11 && !req.has_host) { /* RFC 2616 14.23 */
+        reply_text(ssl, 400, "Host header required\n");
+        return;
+    }
+    if (req.expect < 0) { /* RFC 2616 14.20 */
+        reply_text(ssl, 417, "Only 100-continue is supported\n");
+        return;
+    }
     if (req.content_length < 0) {
         reply_text(ssl, 411, "Content-Length required\n");
         return;
@@ -137,6 +152,10 @@ static void handle_request(const WorkerCtx *w, SSL *ssl, const char *ip)
         reply_text(ssl, 413, "Puzzle too large\n");
         return;
     }
+    /* RFC 2616 8.2.3: a client that sent Expect: 100-continue may hold its body until it sees this */
+    if (req.expect > 0 && req.http11 && have < req.head_len + (size_t)req.content_length &&
+        SSL_write(ssl, CONTINUE, (int)sizeof CONTINUE - 1) <= 0)
+        return;
     while (have < req.head_len + (size_t)req.content_length) {
         int n = SSL_read(ssl, buf + have, (int)(REQ_BUF - have));
 
@@ -169,7 +188,10 @@ static long limit_read(BIO *b, int oper, const char *argp, size_t len, int argi,
         return -1; /* budget spent: the read fails and the connection is dropped */
     tv.tv_sec = ms / 1000;
     tv.tv_usec = (ms % 1000) * 1000;
-    setsockopt((int)BIO_get_fd(b, NULL), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    if (setsockopt((int)BIO_get_fd(b, NULL), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) < 0) {
+        perror("setsockopt SO_RCVTIMEO");
+        return -1; /* an unbounded read could hold the worker forever: drop the connection */
+    }
     return ret;
 }
 
@@ -181,7 +203,10 @@ static void serve(const WorkerCtx *w, int fd, const struct sockaddr_in *peer)
 
     clock_gettime(CLOCK_MONOTONIC, &read_deadline);
     read_deadline.tv_sec += w->cfg->io_timeout;
-    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv); /* the reply is one small write */
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0) { /* the reply is one small write */
+        perror("setsockopt SO_SNDTIMEO");
+        return;
+    }
     inet_ntop(AF_INET, &peer->sin_addr, ip, sizeof ip);
 
     ssl = SSL_new(w->ssl_ctx);
@@ -192,6 +217,9 @@ static void serve(const WorkerCtx *w, int fd, const struct sockaddr_in *peer)
     SSL_set_fd(ssl, fd);
     BIO_set_callback_ex(SSL_get_rbio(ssl), limit_read);
     if (SSL_accept(ssl) > 0) {
+        /* a ticket only after a full handshake: a resuming client keeps the one it has */
+        if (!SSL_session_reused(ssl))
+            SSL_new_session_ticket(ssl);
         handle_request(w, ssl, ip);
         SSL_shutdown(ssl);
     }
@@ -234,12 +262,13 @@ void worker_run(const WorkerCtx *w)
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = on_stop; /* no SA_RESTART: recvmsg() must return EINTR */
     sigemptyset(&sa.sa_mask);
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
+    if (sigaction(SIGINT, &sa, NULL) < 0 || sigaction(SIGTERM, &sa, NULL) < 0)
+        perror("sigaction");
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
     sigaddset(&set, SIGTERM);
-    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    if (sigprocmask(SIG_UNBLOCK, &set, NULL) < 0)
+        perror("sigprocmask");
 
     slot = w->idle;
     sem_post(slot); /* ready */

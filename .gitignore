@@ -1,7 +1,8 @@
 server
 *.o
 tests/test_main
-tests/loadgen
+client
+solutions/
 tests/*.o
 game-engine.tar.gz
 certs/

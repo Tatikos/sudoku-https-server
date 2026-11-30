@@ -80,12 +80,20 @@ static char *trim(char *s)
     return s;
 }
 
+/* The assignment's sample config.txt gives these two as a bare line under their comment. */
+static const char *key_after_comment(const char *comment)
+{
+    if (strstr(comment, "Max Game Size"))
+        return "MAX_SIZE";
+    if (strstr(comment, "Game Symbols"))
+        return "SYMBOLS";
+    return NULL;
+}
+
 static int symbols_ok(const Config *c)
 {
     unsigned char seen[256] = {0};
 
-    if ((int)strlen(c->symbols) < c->max_size)
-        return 0;
     for (const char *p = c->symbols; *p; p++) {
         unsigned char ch = (unsigned char)*p;
         if (ch == '0' || ch == '\r' || ch == '\n' || isspace(ch) || seen[ch]++)
@@ -98,6 +106,7 @@ int config_load(const char *path, Config *c)
 {
     char line[512];
     int lineno = 0;
+    const char *bare = NULL; /* key a bare value line stands for, set by the comment above it */
     FILE *f = fopen(path, "r");
 
     if (!f) {
@@ -106,6 +115,7 @@ int config_load(const char *path, Config *c)
     }
     while (fgets(line, sizeof line, f)) {
         char *eq, *key, *val;
+        const char *name;
 
         lineno++;
         if (!strchr(line, '\n') && !feof(f)) {
@@ -114,24 +124,32 @@ int config_load(const char *path, Config *c)
             return -1;
         }
         key = trim(line);
-        if (*key == '\0' || *key == '#')
+        if (*key == '\0')
             continue;
-        eq = strchr(key, '=');
-        if (!eq) {
-            fprintf(stderr, "%s:%d: expected KEY=VALUE\n", path, lineno);
-            fclose(f);
-            return -1;
+        if (*key == '#') {
+            bare = key_after_comment(key);
+            continue;
         }
-        *eq = '\0';
-        val = trim(eq + 1);
-        key = trim(key);
-        switch (apply(c, key, val)) {
+        eq = strchr(key, '=');
+        if (eq) {
+            *eq = '\0';
+            val = trim(eq + 1);
+            name = trim(key);
+        } else if (bare) {
+            val = key;
+            name = bare;
+        } else {
+            fprintf(stderr, "%s:%d: expected KEY=VALUE, line ignored\n", path, lineno);
+            continue;
+        }
+        bare = NULL;
+        switch (apply(c, name, val)) {
         case -1:
-            fprintf(stderr, "%s:%d: bad value for %s\n", path, lineno, key);
+            fprintf(stderr, "%s:%d: bad value for %s\n", path, lineno, name);
             fclose(f);
             return -1;
         case 1:
-            fprintf(stderr, "%s:%d: unknown key %s ignored\n", path, lineno, key);
+            fprintf(stderr, "%s:%d: unknown key %s ignored\n", path, lineno, name);
             break;
         default:
             break;
@@ -139,8 +157,13 @@ int config_load(const char *path, Config *c)
     }
     fclose(f);
     if (!symbols_ok(c)) {
-        fprintf(stderr, "%s: SYMBOLS must be unique, exclude '0', and cover MAX_SIZE\n", path);
+        fprintf(stderr, "%s: SYMBOLS must be unique and exclude '0'\n", path);
         return -1;
+    }
+    if ((int)strlen(c->symbols) < c->max_size) {
+        c->max_size = (int)strlen(c->symbols);
+        fprintf(stderr, "%s: only %d SYMBOLS, puzzles limited to %dx%d\n", path, c->max_size, c->max_size,
+                c->max_size);
     }
     return 0;
 }
