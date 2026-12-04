@@ -1,12 +1,6 @@
 /*
- * Solves every puzzle file in a directory through the HTTPS server: C connections
- * at a time, every answer checked, each solution written to OUTDIR under the
- * puzzle's file name. Prints how many were solved and the wall time.
- *
- *   ./client [-h host] [-p port] [-c conns] [-k cafile] [-o outdir] DIR
- *
- * The server closes connections beyond its PROCESSES (40) unanswered, so keep
- * C at or below that; a request closed unanswered is retried.
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
  */
 #include <errno.h>
 #include <dirent.h>
@@ -105,7 +99,6 @@ static int save(const Job *j, const char *body, size_t len)
     return ok;
 }
 
-/* Once the server's Finished is in, cork: our Finished and the request then leave in one segment. */
 static void cork_after_server_finished(int write_p, int version, int type, const void *msg, size_t len,
                                        SSL *ssl, void *arg)
 {
@@ -117,10 +110,6 @@ static void cork_after_server_finished(int write_p, int version, int type, const
         perror("setsockopt TCP_CORK");
 }
 
-/*
- * 1 solved and saved, 0 the server answered with an error or a wrong grid, -1 no answer (retried).
- * *sess is the thread's TLS session: resumed here, replaced by the ticket this connection brings.
- */
 static int one(const Job *j, char *buf, int last_try, SSL_SESSION **sess)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0), on = 1, res = -1;
@@ -135,7 +124,7 @@ static int one(const Job *j, char *buf, int last_try, SSL_SESSION **sess)
     if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on) < 0)
         perror("setsockopt TCP_NODELAY");
     if (connect(fd, (struct sockaddr *)&server, sizeof server) < 0) {
-        fail(j, strerror(errno)); /* refused: nothing listens there, retrying will not help */
+        fail(j, strerror(errno));
         res = 0;
         goto out;
     }
@@ -143,13 +132,13 @@ static int one(const Job *j, char *buf, int last_try, SSL_SESSION **sess)
         goto out;
     SSL_set_fd(ssl, fd);
     SSL_set_tlsext_host_name(ssl, host);
-    SSL_set1_host(ssl, host);
+    X509_VERIFY_PARAM_set1_host(SSL_get0_param(ssl), host, 0);
     if (*sess)
-        SSL_set_session(ssl, *sess); /* the first connection verified the certificate; resuming skips it */
+        SSL_set_session(ssl, *sess);
     if (SSL_connect(ssl) <= 0) {
         long v = SSL_get_verify_result(ssl);
 
-        if (v != X509_V_OK) { /* a certificate problem will not go away by retrying */
+        if (v != X509_V_OK) {
             fail(j, X509_verify_cert_error_string(v));
             res = 0;
         }
@@ -157,13 +146,12 @@ static int one(const Job *j, char *buf, int last_try, SSL_SESSION **sess)
     }
     if (SSL_write(ssl, j->req, (int)j->req_len) <= 0)
         goto out;
-    if (setsockopt(fd, IPPROTO_TCP, TCP_CORK, &(int){ 0 }, sizeof(int)) < 0) /* send Finished + request now */
+    if (setsockopt(fd, IPPROTO_TCP, TCP_CORK, &(int){ 0 }, sizeof(int)) < 0)
         perror("setsockopt TCP_CORK");
     for (;;) {
         int n = SSL_read(ssl, buf + have, (int)(RESP_MAX - 1 - have));
 
         if (n <= 0) {
-            /* clean close_notify: count ours as sent too, else SSL_free voids the session for resumption */
             if (SSL_get_error(ssl, n) == SSL_ERROR_ZERO_RETURN)
                 SSL_set_shutdown(ssl, SSL_SENT_SHUTDOWN | SSL_RECEIVED_SHUTDOWN);
             break;
@@ -173,7 +161,7 @@ static int one(const Job *j, char *buf, int last_try, SSL_SESSION **sess)
             break;
     }
     {
-        SSL_SESSION *fresh = SSL_get1_session(ssl); /* carries the ticket read with the reply */
+        SSL_SESSION *fresh = SSL_get1_session(ssl);
 
         if (fresh && SSL_SESSION_is_resumable(fresh)) {
             SSL_SESSION_free(*sess);
@@ -322,7 +310,7 @@ int main(int argc, char **argv)
         case 'c': threads = atoi(optarg); break;
         case 'k': cafile = optarg; break;
         case 'o': outdir = optarg; break;
-        default: threads = 0; break; /* reported as a usage error below */
+        default: threads = 0; break;
         }
     }
     if (optind != argc - 1 || threads < 1 || threads > MAX_THREADS || port < 1 || port > 65535) {
@@ -339,7 +327,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "the output directory must not be the puzzle directory\n");
         return 2;
     }
-    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR) /* a rejected connection must fail one request, not kill us */
+    if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
         perror("signal");
     load_dir(dir, port);
 
@@ -359,11 +347,11 @@ int main(int argc, char **argv)
         return 1;
     }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    /* one X25519 key share: OpenSSL 3.5's default also computes an ML-KEM share, ~20% of the client's time */
     SSL_CTX_set1_groups_list(ctx, "X25519:P-256");
-    SSL_CTX_set_read_ahead(ctx, 1); /* one read() per burst instead of record header + body */
+    SSL_CTX_set_read_ahead(ctx, 1);
     SSL_CTX_set_msg_callback(ctx, cork_after_server_finished);
     SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    SSL_CTX_set_alpn_protos(ctx, (const unsigned char *)"\x06sudoku", 7); /* asks the server for a session ticket */
 
     clock_gettime(CLOCK_MONOTONIC, &t0);
     if ((size_t)threads > njobs)

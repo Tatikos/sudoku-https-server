@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #ifndef CACHE_H
 #define CACHE_H
 
@@ -19,7 +23,6 @@ typedef struct {
     CacheSlot slot[CACHE_SLOTS];
 } Cache;
 
-/* Anonymous shared mapping: visible to every process forked afterwards. */
 Cache *cache_create(void);
 void cache_destroy(Cache *c);
 

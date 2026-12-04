@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #include "worker.h"
 
 #include <arpa/inet.h>
@@ -25,7 +29,7 @@ static const char CONTINUE[] = "HTTP/1.1 100 Continue\r\n\r\n";
 static volatile sig_atomic_t g_stop;
 static sem_t *slot;      /* shared idle-worker count */
 static int holding_slot; /* this worker is counted as busy */
-static struct timespec read_deadline; /* the current client must have sent its request by then */
+static struct timespec read_deadline;
 
 static void on_stop(int sig)
 {
@@ -33,11 +37,6 @@ static void on_stop(int sig)
     g_stop = 1;
 }
 
-/*
- * Counts this worker as free again. Done just before the reply is written: a client
- * can only start its next request after reading this reply, so a client using at
- * most PROCESSES connections never finds the pool falsely full.
- */
 static void release_slot(void)
 {
     if (holding_slot) {
@@ -53,9 +52,8 @@ static void reply(SSL *ssl, int status, const char *body, size_t len)
     int on = 1;
 
     release_slot();
-    /* hold the reply until close(): it leaves with close_notify and FIN in one segment */
     if (setsockopt(SSL_get_fd(ssl), IPPROTO_TCP, TCP_CORK, &on, sizeof on) < 0)
-        perror("setsockopt TCP_CORK"); /* the reply still goes out, in more segments */
+        perror("setsockopt TCP_CORK");
     if (n > 0)
         SSL_write(ssl, out, (int)n);
 }
@@ -136,11 +134,11 @@ static void handle_request(const WorkerCtx *w, SSL *ssl, const char *ip)
         reply_text(ssl, 501, "Method not implemented!\n");
         return;
     }
-    if (req.http11 && !req.has_host) { /* RFC 2616 14.23 */
+    if (req.http11 && !req.has_host) {
         reply_text(ssl, 400, "Host header required\n");
         return;
     }
-    if (req.expect < 0) { /* RFC 2616 14.20 */
+    if (req.expect < 0) {
         reply_text(ssl, 417, "Only 100-continue is supported\n");
         return;
     }
@@ -152,7 +150,6 @@ static void handle_request(const WorkerCtx *w, SSL *ssl, const char *ip)
         reply_text(ssl, 413, "Puzzle too large\n");
         return;
     }
-    /* RFC 2616 8.2.3: a client that sent Expect: 100-continue may hold its body until it sees this */
     if (req.expect > 0 && req.http11 && have < req.head_len + (size_t)req.content_length &&
         SSL_write(ssl, CONTINUE, (int)sizeof CONTINUE - 1) <= 0)
         return;
@@ -166,12 +163,6 @@ static void handle_request(const WorkerCtx *w, SSL *ssl, const char *ip)
     solve_and_reply(w, ssl, buf + req.head_len, (size_t)req.content_length);
 }
 
-/*
- * Runs before every socket read OpenSSL makes (handshake and request alike) and
- * limits it to what is left of the connection's IO_TIMEOUT budget. A per-read
- * timeout alone is not enough: a client sending one byte every few seconds would
- * reset it on every byte and could hold the worker forever.
- */
 static long limit_read(BIO *b, int oper, const char *argp, size_t len, int argi,
                        long argl, int ret, size_t *processed)
 {
@@ -185,12 +176,12 @@ static long limit_read(BIO *b, int oper, const char *argp, size_t len, int argi,
     clock_gettime(CLOCK_MONOTONIC, &now);
     ms = (read_deadline.tv_sec - now.tv_sec) * 1000L + (read_deadline.tv_nsec - now.tv_nsec) / 1000000L;
     if (ms <= 0)
-        return -1; /* budget spent: the read fails and the connection is dropped */
+        return -1;
     tv.tv_sec = ms / 1000;
     tv.tv_usec = (ms % 1000) * 1000;
     if (setsockopt((int)BIO_get_fd(b, NULL), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) < 0) {
         perror("setsockopt SO_RCVTIMEO");
-        return -1; /* an unbounded read could hold the worker forever: drop the connection */
+        return -1;
     }
     return ret;
 }
@@ -203,7 +194,7 @@ static void serve(const WorkerCtx *w, int fd, const struct sockaddr_in *peer)
 
     clock_gettime(CLOCK_MONOTONIC, &read_deadline);
     read_deadline.tv_sec += w->cfg->io_timeout;
-    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0) { /* the reply is one small write */
+    if (setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv) < 0) {
         perror("setsockopt SO_SNDTIMEO");
         return;
     }
@@ -217,8 +208,12 @@ static void serve(const WorkerCtx *w, int fd, const struct sockaddr_in *peer)
     SSL_set_fd(ssl, fd);
     BIO_set_callback_ex(SSL_get_rbio(ssl), limit_read);
     if (SSL_accept(ssl) > 0) {
-        /* a ticket only after a full handshake: a resuming client keeps the one it has */
-        if (!SSL_session_reused(ssl))
+        const unsigned char *proto;
+        unsigned int plen;
+
+        /* a ticket only for clients that asked for one with ALPN "sudoku", and only after a full handshake */
+        SSL_get0_alpn_selected(ssl, &proto, &plen);
+        if (plen > 0 && !SSL_session_reused(ssl))
             SSL_new_session_ticket(ssl);
         handle_request(w, ssl, ip);
         SSL_shutdown(ssl);
@@ -260,7 +255,7 @@ void worker_run(const WorkerCtx *w)
     sigset_t set;
 
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = on_stop; /* no SA_RESTART: recvmsg() must return EINTR */
+    sa.sa_handler = on_stop;
     sigemptyset(&sa.sa_mask);
     if (sigaction(SIGINT, &sa, NULL) < 0 || sigaction(SIGTERM, &sa, NULL) < 0)
         perror("sigaction");
@@ -285,7 +280,7 @@ void worker_run(const WorkerCtx *w)
         }
         holding_slot = 1;
         serve(w, fd, &peer);
-        release_slot(); /* no reply was sent: handshake failed or client vanished */
+        release_slot();
         close(fd);
     }
 }

@@ -1,36 +1,53 @@
 CC       ?= cc
-CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -O2 -D_DEFAULT_SOURCE -I. -pthread
+CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -O2 -D_DEFAULT_SOURCE -Iinclude -pthread -MMD -MP
 LDLIBS   := -lssl -lcrypto -pthread
 
+BUILD    := build
 MODULES  := config sudoku cache http logger worker
-OBJS     := $(MODULES:%=%.o)
-TEST_OBJ := tests/test_main.o config.o sudoku.o cache.o http.o
-HEADERS  := $(wildcard *.h)
+OBJS     := $(MODULES:%=$(BUILD)/%.o)
 
-.PHONY: all test dist clean
+SERVER   := $(BUILD)/server
+CLIENT   := $(BUILD)/client
+TESTS    := $(BUILD)/test_main
+
+.PHONY: all server client test dist clean
 
 all: server client
 
-server: server.o $(OBJS)
+server: $(SERVER)
+client: $(CLIENT)
+
+$(SERVER): $(BUILD)/server.o $(OBJS)
 	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
-tests/test_main: $(TEST_OBJ)
+$(CLIENT): $(BUILD)/client.o
+	$(CC) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(TESTS): $(BUILD)/test_main.o $(BUILD)/config.o $(BUILD)/sudoku.o $(BUILD)/cache.o $(BUILD)/http.o
 	$(CC) $(LDFLAGS) -o $@ $^
 
-test: tests/test_main
-	./tests/test_main
+test: $(TESTS)
+	./$(TESTS)
 
-client: client.c
-	$(CC) $(CFLAGS) -o $@ $< $(LDLIBS)
-
-%.o: %.c $(HEADERS)
+$(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/client.o: client/client.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD)/test_main.o: tests/test_main.c | $(BUILD)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+$(BUILD):
+	mkdir -p $@
 
 dist:
 	chmod +x run.sh client.sh
 	tar czf game-engine.tar.gz --transform 's,^,game-engine/,' \
-		*.c *.h Makefile run.sh client.sh config.txt README.txt ARCHITECTURE.pdf \
-		tests/test_main.c tests/loadtest.py
+		include src client tests/test_main.c tests/loadtest.py docs/ARCHITECTURE.pdf \
+		Makefile run.sh client.sh config.txt README.txt
 
 clean:
-	rm -f server client *.o tests/*.o tests/test_main game-engine.tar.gz
+	rm -rf $(BUILD) game-engine.tar.gz
+
+-include $(wildcard $(BUILD)/*.d)

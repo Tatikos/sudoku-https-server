@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #ifndef HTTP_H
 #define HTTP_H
 
@@ -12,7 +16,7 @@ typedef struct {
     char path[HTTP_PATH_MAX];
     long content_length; /* -1 when the header is absent */
     size_t head_len;     /* bytes up to and including the blank line */
-    int http11;          /* newer than HTTP/1.0, so Host is mandatory (RFC 2616 14.23) */
+    int http11;
     int has_host;
     int expect;          /* 0 no Expect, 1 "100-continue", -1 an expectation we cannot meet (417) */
 } HttpRequest;

@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 /* Unit tests for the modules that do not need sockets: config, sudoku, http, cache. */
 #include <stdio.h>
 #include <stdlib.h>

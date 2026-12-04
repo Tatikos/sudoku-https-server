@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #include "config.h"
 
 #include <ctype.h>
@@ -80,7 +84,6 @@ static char *trim(char *s)
     return s;
 }
 
-/* The assignment's sample config.txt gives these two as a bare line under their comment. */
 static const char *key_after_comment(const char *comment)
 {
     if (strstr(comment, "Max Game Size"))

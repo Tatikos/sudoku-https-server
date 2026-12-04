@@ -1,0 +1,103 @@
+<h1>Sudoku HTTPS server: architecture</h1>
+<p><b>Ομαδική εργασία:</b> George Fotiou, George Mavronicolas</p>
+<p>EPL421, assignment 4. C11, POSIX, OpenSSL. Source of this document: docs/ARCHITECTURE.html.</p>
+
+<h2>1. Overview</h2>
+<pre><code>
+   clients --TCP/TLS--> listening socket
+                              | accept()
+                        +-----v------+  idle worker?  no --> close() unanswered
+                        |   parent   |--------------+
+                        | dispatcher |  yes: socket passed over a socketpair (SCM_RIGHTS)
+                        +-----+------+              |
+                              | fork     +----------v-----------+        +-----------+
+                              +---------&gt;| worker 1 ... worker N| msgsnd | logger    |--> game/logs.txt
+                                         | TLS + HTTP + solver  |-------&gt;| msgrcv    |
+                                         +----------+-----------+        +-----------+
+   shared memory: semaphore of idle workers, solution cache
+</code></pre>
+<p>At start-up the parent creates everything that is shared (TLS context, listening socket, socketpair, semaphore,
+cache, message queue) and forks one logger and PROCESSES workers (40). It then only accepts connections and hands each
+one to an idle worker. All I/O is blocking; there is no select/poll/epoll and no O_NONBLOCK.</p>
+
+<h2>2. Process pool</h2>
+<p>The number of idle workers is a POSIX semaphore in shared memory; each worker posts it once when it starts. For
+every accepted connection the parent calls sem_trywait. On success it sends the socket descriptor and the client address
+over a Unix datagram socketpair (SCM_RIGHTS); all idle workers block in recvmsg and the kernel gives each message to one
+of them. On failure every worker is busy, so the parent closes the connection without a reply, as the assignment
+requires. A worker posts the semaphore again just before writing its reply, so a client that keeps at most PROCESSES
+connections open never finds the pool falsely full. Dead workers are reaped with waitpid(WNOHANG) and replaced.</p>
+<p>Slow clients cannot pin a worker: a callback on the socket BIO runs before every read OpenSSL makes and sets
+SO_RCVTIMEO to what is left of a total IO_TIMEOUT budget, so a client that trickles one byte at a time is still cut off
+after IO_TIMEOUT seconds. The solver has a CPU-time limit (SOLVE_TIMEOUT, then 503).</p>
+
+<h2>3. TLS and HTTP</h2>
+<p>One SSL_CTX (TLS 1.2 or newer) is built before the fork and inherited by the workers. The TLS handshake is the
+largest cost of a request, so it was tuned by measurement: an ECDSA P-256 certificate instead of RSA-2048 (much cheaper
+signatures), X25519 key exchange, AES-128-GCM preferred, read-ahead, and no middlebox-compatibility records.
+Clients that offer the ALPN name "sudoku" (our client does) receive a session ticket after a full handshake and resume
+their later connections without certificate signing and verification; other clients get no ticket, because creating one
+is wasted work for a client that never resumes.</p>
+<p>http.c parses the request line and headers (RFC 2616: case-insensitive names, CRLF or bare LF line ends). The worker
+reads until the blank line and then exactly Content-Length body bytes. POST gets the solution (200); any other method
+gets 501 "Method not implemented!". 400, 411, 413, 417, 422 and 503 cover a malformed request or puzzle, a missing
+length, an oversized body, an unsupported Expect header, an unsolvable puzzle and a solver timeout. Every reply has
+Date, Content-Type, Content-Length and Connection: close, and the connection is closed after it.</p>
+
+<h2>4. Solver</h2>
+<p>Each empty cell holds its candidate digits as a 64-bit mask, which sets the 64x64 limit. Placing a digit removes it
+from its row, column and box; cells left with one candidate are filled (naked singles) and a digit with one possible
+cell in a unit goes there (hidden singles), until nothing changes. The search then branches on the cell with the fewest
+candidates. Changes are recorded in a log and undone on failure, so the solver needs one board per worker however deep
+the search goes. Backtracking has a heavy tail on sparse puzzles, so the search runs under a node budget and restarts
+with randomized choices when the budget runs out (Gomes et al., 2000).</p>
+<p>Boards larger than 16x16 also use locked candidates (pointing and claiming, Simonis 2005), dom/wdeg branching
+(Boussemart et al., 2004: rows, columns and boxes that cause contradictions get more weight) and Luby restart budgets.
+These made 25x25 puzzles about 5 times faster and solved most 36x36 test puzzles that timed out before; on 16x16 they
+only added cost, so 16x16 keeps the plain search. The course's 10000 sample puzzles take 65 ms of solver time in total.</p>
+
+<h2>5. Solution cache</h2>
+<p>Because a puzzle may be sent several times, solved puzzles up to 32x32 are kept in shared memory: 16384 slots chosen
+by a hash of the grid. A hit requires the stored puzzle to match byte for byte, so a hash collision cannot give a wrong
+answer. Each slot has a sequence counter (seqlock): a reader that overlaps a writer treats the slot as a miss and a
+writer that finds it busy skips it, so no worker ever blocks on the cache.</p>
+
+<h2>6. Logging through a message queue</h2>
+<p>Workers send (arrival time, client IP, request) to a System V message queue; the logger process, alive for the whole
+run, is its only reader and appends "&lt;unix time&gt; &lt;ip&gt; &lt;game request&gt;" lines to HOME/LOGS. Methods
+containing control characters are rejected with 400, so a client cannot forge log lines.</p>
+
+<h2>7. Shutdown and run.sh</h2>
+<p>The parent blocks SIGINT and SIGTERM and checks for them between accepts (accept has a 200 ms timeout). On shutdown
+it sends SIGTERM to the workers, waits up to 3 s, kills any survivor, stops the logger after the queued records are
+written, and removes the message queue, semaphore, cache, listener and socketpair. run.sh builds the server, creates
+the certificates if missing, runs the server in the foreground and on Ctrl+C waits for it and removes the certificates
+it created; afterwards no process, queue or open port is left.</p>
+
+<h2>8. Code structure and tests</h2>
+<p>Headers are in include/, the server modules in src/, the client in client/, tests in tests/ and this document in
+docs/; the Makefile builds into build/.</p>
+<table border="1" cellpadding="3">
+<tr><td>src/server.c</td><td>main, TLS context, accept-and-dispatch loop, respawn, shutdown</td></tr>
+<tr><td>src/worker.c</td><td>one connection: TLS, request reading, reply</td></tr>
+<tr><td>src/http.c</td><td>request parser and response builder (unit-tested)</td></tr>
+<tr><td>src/sudoku.c</td><td>puzzle parser, formatter, validator, solver (unit-tested)</td></tr>
+<tr><td>src/cache.c</td><td>shared-memory solution cache (unit-tested)</td></tr>
+<tr><td>src/logger.c</td><td>message-queue producer and consumer</td></tr>
+<tr><td>src/config.c</td><td>config.txt parser (unit-tested)</td></tr>
+<tr><td>tests/test_main.c</td><td>make test: unit tests of the socket-free modules</td></tr>
+<tr><td>tests/loadtest.py</td><td>random puzzles over TLS, every answer checked</td></tr>
+<tr><td>client/client.c, client.sh</td><td>solves a directory of puzzles, checks and saves every answer</td></tr>
+</table>
+<p>System calls are checked and errors reported with perror.</p>
+
+<h2>9. Results and difficulties</h2>
+<p>All 10000 course sample puzzles are answered with solutions identical to the given ones. With server and client
+sharing 4 CPUs the whole set takes under 1 s, also with a client that makes a full TLS handshake per request; most of
+the CPU time is spent on TLS, not on solving.</p>
+<p>The main difficulties were the solver's heavy tail on sparse puzzles (solved with restarts), finding where the
+per-request time went (first the RSA signature, then the solver, then memory being freed and faulted in again), and
+signal handling in run.sh: a shell starts background jobs with SIGINT ignored, so the server installs its own handlers.</p>
+<p>Known limits: IPv4 only; no keep-alive (the assignment asks for Connection: close); 49x49 and 64x64 boards with
+about half of their cells randomly blanked can reach SOLVE_TIMEOUT, as such instances are among the hardest of their
+kind (Achlioptas, Gomes, Kautz and Selman, 2000).</p>

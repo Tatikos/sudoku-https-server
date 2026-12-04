@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #include "http.h"
 
 #include <ctype.h>
@@ -7,7 +11,6 @@
 
 #define MAX_DIGITS 12
 
-/* End of the line whose '\n' is at nl: a bare LF ends a line too, a CR before it is dropped (RFC 2616 19.3). */
 static const char *line_end(const char *line, const char *nl)
 {
     return nl > line && nl[-1] == '\r' ? nl - 1 : nl;
@@ -23,7 +26,6 @@ static int name_is(const char *s, size_t len, const char *name)
     return 1;
 }
 
-/* RFC 7230 token characters. Keeps control bytes such as '\n' out of the method, which is logged. */
 static int is_tchar(unsigned char c)
 {
     return isalnum(c) || (c != '\0' && strchr("!#$%&'*+-.^_`|~", c) != NULL);
@@ -58,7 +60,6 @@ static int parse_request_line(const char *line, const char *eol, HttpRequest *re
     return 0;
 }
 
-/* RFC 2616 14.20: "100-continue" is the only expectation this server can meet. */
 static int expect_value(const char *v, const char *eol)
 {
     while (v < eol && (*v == ' ' || *v == '\t'))
@@ -93,7 +94,6 @@ int http_parse_head(const char *buf, size_t len, HttpRequest *req)
 {
     const char *end = buf + len, *blank = NULL, *nl, *line;
 
-    /* the head ends at the first empty line: "\r\n" or a bare "\n" right after a '\n' */
     for (const char *p = buf; p + 1 < end; p++) {
         if (p[0] == '\n' && (p[1] == '\n' || (p[1] == '\r' && p + 2 < end && p[2] == '\n'))) {
             blank = p + 1;
@@ -155,7 +155,6 @@ size_t http_build_response(char *out, size_t cap, int status, const char *body,
 {
     char date[64];
     int head;
-    /* ponytail: gmtime() is not thread-safe; each worker is a single-threaded process */
     struct tm *tm = gmtime(&now);
 
     if (!tm || strftime(date, sizeof date, "%a, %d %b %Y %H:%M:%S GMT", tm) == 0)

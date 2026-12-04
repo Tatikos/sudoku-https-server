@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #include <errno.h>
 #include <netinet/in.h>
 #include <openssl/err.h>
@@ -32,12 +36,24 @@ typedef struct {
     int log_qid;
     pid_t logger;
     pid_t *workers;
-    sigset_t sigs; /* SIGINT/SIGTERM, blocked in the parent and polled between accepts */
+    sigset_t sigs;
 } Server;
 
 static void noop(int sig)
 {
     (void)sig;
+}
+
+/* Accepts the "sudoku" protocol name from clients that want a session ticket (see worker.c). */
+static int select_alpn(SSL *ssl, const unsigned char **out, unsigned char *outlen, const unsigned char *in,
+                       unsigned int inlen, void *arg)
+{
+    static const unsigned char want[] = { 6, 's', 'u', 'd', 'o', 'k', 'u' };
+
+    (void)ssl, (void)arg;
+    if (SSL_select_next_proto((unsigned char **)out, outlen, want, sizeof want, in, inlen) != OPENSSL_NPN_NEGOTIATED)
+        return SSL_TLSEXT_ERR_NOACK;
+    return SSL_TLSEXT_ERR_OK;
 }
 
 static SSL_CTX *make_ssl_ctx(const Config *cfg)
@@ -49,21 +65,14 @@ static SSL_CTX *make_ssl_ctx(const Config *cfg)
         return NULL;
     }
     SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION);
-    /*
-     * Stateless tickets, sent by the worker after a full handshake only (SSL_new_session_ticket):
-     * the client's later connections resume with it and skip the certificate (no signature here,
-     * no chain check there). The ticket keys are created with the context, before fork, so any
-     * worker can open a ticket another worker issued.
-     */
     SSL_CTX_set_num_tickets(ctx, 0);
     SSL_CTX_set_session_cache_mode(ctx, SSL_SESS_CACHE_OFF);
-    SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT); /* no dummy ChangeCipherSpec records */
-    SSL_CTX_set_read_ahead(ctx, 1); /* one read() per burst instead of header + body per record */
-    /* plain X25519: skips the ML-KEM half of OpenSSL 3.5's default hybrid key exchange */
+    SSL_CTX_clear_options(ctx, SSL_OP_ENABLE_MIDDLEBOX_COMPAT);
+    SSL_CTX_set_read_ahead(ctx, 1);
     SSL_CTX_set1_groups_list(ctx, "X25519:P-256");
-    /* SHA-256 suites first, chosen by the server: cheaper handshake hashing than AES-256/SHA-384 */
     SSL_CTX_set_ciphersuites(ctx, "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384");
     SSL_CTX_set_options(ctx, SSL_OP_CIPHER_SERVER_PREFERENCE);
+    SSL_CTX_set_alpn_select_cb(ctx, select_alpn, NULL);
     if (SSL_CTX_use_certificate_chain_file(ctx, cfg->cert) <= 0 ||
         SSL_CTX_use_PrivateKey_file(ctx, cfg->key, SSL_FILETYPE_PEM) <= 0 ||
         !SSL_CTX_check_private_key(ctx)) {
@@ -85,8 +94,7 @@ static int make_listener(int port)
         return -1;
     }
     if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one) < 0)
-        perror("setsockopt SO_REUSEADDR"); /* only a restart right after a stop may then fail to bind */
-    /* blocking accept with a timeout; without it Ctrl+C would wait for the next connection */
+        perror("setsockopt SO_REUSEADDR");
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tick, sizeof tick) < 0) {
         perror("setsockopt SO_RCVTIMEO");
         close(fd);
@@ -135,7 +143,7 @@ static pid_t spawn_logger(Server *s)
         close(s->listen_fd);
         close(s->chan[0]);
         close(s->chan[1]);
-        if (signal(SIGINT, SIG_IGN) == SIG_ERR) /* drain the queue even if the terminal's Ctrl+C reaches us */
+        if (signal(SIGINT, SIG_IGN) == SIG_ERR)
             perror("signal");
         if (sigprocmask(SIG_UNBLOCK, &s->sigs, NULL) < 0)
             perror("sigprocmask");
@@ -160,7 +168,6 @@ static void respawn(Server *s, pid_t dead)
     }
 }
 
-/* Passes an accepted connection, with the client address as payload, to whichever worker reads first. */
 static int send_conn(int chan, int fd, struct sockaddr_in *peer)
 {
     union {
@@ -185,10 +192,6 @@ static int send_conn(int chan, int fd, struct sockaddr_in *peer)
     return sendmsg(chan, &msg, 0) < 0 ? -1 : 0;
 }
 
-/*
- * The parent accepts every connection and assigns it to an idle worker. When all
- * PROCESSES workers are busy the connection is closed without a reply.
- */
 static void dispatch(Server *s)
 {
     const struct timespec now = { 0, 0 };
@@ -204,7 +207,7 @@ static void dispatch(Server *s)
                 perror("sendmsg");
                 sem_post(s->idle);
             }
-            close(fd); /* the worker holds its own copy; a rejected connection ends here */
+            close(fd);
         } else if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED) {
             perror("accept");
             nanosleep(&(struct timespec){0, 10 * 1000 * 1000}, NULL);
@@ -302,7 +305,7 @@ int main(int argc, char **argv)
     if (signal(SIGPIPE, SIG_IGN) == SIG_ERR)
         perror("signal");
     memset(&sa, 0, sizeof sa);
-    sa.sa_handler = noop; /* replaces an inherited SIG_IGN so the signals are still delivered */
+    sa.sa_handler = noop;
     if (sigaction(SIGINT, &sa, NULL) < 0 || sigaction(SIGTERM, &sa, NULL) < 0)
         perror("sigaction");
     sigemptyset(&s.sigs);

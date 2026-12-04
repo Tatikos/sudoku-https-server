@@ -1,9 +1,5 @@
-server
-*.o
-tests/test_main
-client
+build/
 solutions/
-tests/*.o
 game-engine.tar.gz
 certs/
 game/

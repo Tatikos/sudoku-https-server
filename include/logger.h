@@ -1,7 +1,10 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #ifndef LOGGER_H
 #define LOGGER_H
 
-/* System V message queue shared by the workers (producers) and the logger process (consumer). */
 
 /* Returns the queue id, or -1 on error. */
 int logger_open_queue(void);

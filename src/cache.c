@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #include "cache.h"
 
 #include <stdint.h>
@@ -33,11 +37,6 @@ static CacheSlot *slot_for(Cache *c, const Board *p)
     return &c->slot[(h ^ (h >> 32)) % CACHE_SLOTS];
 }
 
-/*
- * Lock-free per-slot seqlock: a reader that overlaps a writer sees the
- * sequence change and reports a miss; a writer that finds the slot busy
- * skips caching. Neither can block or deadlock.
- */
 int cache_get(Cache *c, const Board *puzzle, Board *solution)
 {
     size_t cells = (size_t)puzzle->n * (size_t)puzzle->n;

@@ -1,3 +1,7 @@
+/*
+ * EPL421 - Άσκηση 4: Ασφαλής παράλληλος εξυπηρετητής επίλυσης Sudoku
+ * Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
+ */
 #ifndef WORKER_H
 #define WORKER_H
 
@@ -8,7 +12,7 @@
 #include "config.h"
 
 typedef struct {
-    int dispatch_fd; /* the parent sends accepted connections here (SCM_RIGHTS) */
+    int dispatch_fd;
     sem_t *idle;     /* shared count of workers free to take a connection */
     int log_qid;
     SSL_CTX *ssl_ctx;

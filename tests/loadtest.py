@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# EPL421 - Άσκηση 4. Ομαδική εργασία: Γιώργος Φωτίου, Γιώργος Μαυρονικόλας
 """Sends random Sudoku puzzles to the HTTPS server and checks every answer.
 
     python3 tests/loadtest.py --host localhost --port 4433 --count 10000 --box 4

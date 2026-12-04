@@ -1,5 +1,6 @@
 Sudoku HTTPS server (EPL421)
 ============================
+Ομαδική εργασία: George Fotiou, George Mavronicolas
 
 Multi-process HTTPS server that solves Sudoku puzzles up to 64x64.
 Plain blocking I/O, a fixed pool of forked workers, OpenSSL for TLS,
@@ -18,13 +19,13 @@ Run
 4. Ctrl+C (or SIGTERM) stops the parent, every worker and the logger, frees the port,
    removes the message queue and removes certs/ if run.sh created it
 
-The server alone: `./server [config.txt]` (needs certs at CERT/KEY).
+The server alone: `make && ./build/server [config.txt]` (needs certs at CERT/KEY).
 
 Client
 ------
     ./client.sh puzzles/            (in a second terminal, while ./run.sh is running)
 
-Builds ./client (C, OpenSSL, threads) and sends every file in puzzles/ (one puzzle per file,
+Builds build/client (C, OpenSSL, threads) and sends every file in puzzles/ (one puzzle per file,
 hidden files skipped) to the server, 40 connections at a time. Every answer is checked against
 the Sudoku rules and the clues, and the solution is written under the same file name to
 solutions/. Prints `N/N solved in T s`; exits 0 only if every puzzle was solved.
@@ -88,12 +89,19 @@ Tests
 
 Files
 -----
-server.c    main: config, TLS context, accept-and-dispatch loop (rejects when all busy), shutdown
-worker.c    receives connections from the parent; per-request TLS/HTTP handling
-http.c      request-head parser and response builder
-sudoku.c    parser, formatter, solver (bitmask propagation + randomized restarts)
-cache.c     solution cache in shared memory (repeated puzzles are answered without solving)
-logger.c    message-queue producer/consumer
-config.c    config.txt parser
-client.c    client.sh's solver client: a directory of puzzles in, verified solutions out
-ARCHITECTURE.pdf  design, decisions, difficulties
+Makefile          make (server + client), make test, make dist, make clean; output goes to build/
+run.sh            build, create certificates, run the server in the foreground
+client.sh         build and run the client on a directory of puzzles
+config.txt        server configuration
+include/          headers: cache.h config.h http.h logger.h sudoku.h worker.h
+src/server.c      main: config, TLS context, accept-and-dispatch loop (rejects when all busy), shutdown
+src/worker.c      receives connections from the parent; per-request TLS/HTTP handling
+src/http.c        request-head parser and response builder
+src/sudoku.c      parser, formatter, solver (bitmask propagation, restarts; locked candidates and dom/wdeg above 16x16)
+src/cache.c       solution cache in shared memory (repeated puzzles are answered without solving)
+src/logger.c      message-queue producer/consumer
+src/config.c      config.txt parser
+client/client.c   client.sh's solver client: a directory of puzzles in, verified solutions out
+tests/test_main.c unit tests (make test)
+tests/loadtest.py load generator and answer checker
+docs/ARCHITECTURE.pdf  design, decisions, difficulties (source: docs/ARCHITECTURE.html)
